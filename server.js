@@ -39,23 +39,27 @@ async function placeAfricaTalkingCall(toNumber) {
     throw new Error("Babu lambar waya mai inganci.");
   }
 
-  
   const effectiveCallerId = atCallerId || '+2347013833786';
   const normalizedFrom = normalizePhoneE164(effectiveCallerId);
   if (!normalizedFrom) {
     throw new Error("Ba a saita AT_CALLER_ID a Render ba.");
   }
 
-  const isSandbox = atUsername === 'sandbox';
-  const endpoint = isSandbox
-    ? 'https://voice.sandbox.africastalking.com/call'
-    : 'https://voice.africastalking.com/call';
+  const cleanUsername = String(atUsername).trim().toLowerCase();
+  const isSandbox = cleanUsername === 'sandbox';
+  const endpoint = (
+    isSandbox
+      ? 'https://voice.sandbox.africastalking.com/call'
+      : 'https://voice.africastalking.com/call'
+  ).trim();
 
   const params = new URLSearchParams({
-    username: atUsername,
+    username: cleanUsername,
     from: normalizedFrom,
     to: normalizedTo
   });
+
+  console.log('AT CALLING ENDPOINT:', endpoint);
 
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -67,10 +71,10 @@ async function placeAfricaTalkingCall(toNumber) {
     body: params.toString()
   });
 
-    const rawText = await response.text();
+  const rawText = await response.text();
   console.log('AT DEBUG:', {
     endpoint,
-    username: atUsername,
+    username: cleanUsername,
     apiKeyLen: atApiKey.length,
     apiKeyStartEnd: atApiKey ? `${atApiKey.slice(0, 6)}...${atApiKey.slice(-4)}` : 'EMPTY',
     params: params.toString(),
@@ -89,6 +93,7 @@ async function placeAfricaTalkingCall(toNumber) {
     return { raw: rawText };
   }
 }
+
 
 wss.on('connection', (ws) => {
   ws.on('message', async (msg) => {
