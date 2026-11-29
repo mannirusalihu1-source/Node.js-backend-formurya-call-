@@ -28,7 +28,6 @@ function normalizePhoneE164(num) {
   if (clean.startsWith('0')) return '+234' + clean.slice(1);
   return '+234' + clean;
 }
-
 async function placeAfricaTalkingCall(toNumber) {
   if (!atUsername || !atApiKey) {
     throw new Error("Ba a saita AT_USERNAME ko AT_API_KEY a Render ba.");
@@ -47,11 +46,12 @@ async function placeAfricaTalkingCall(toNumber) {
 
   const cleanUsername = String(atUsername).trim().toLowerCase();
   const isSandbox = cleanUsername === 'sandbox';
-  const endpoint = (
-    isSandbox
-      ? 'https://voice.sandbox.africastalking.com/call'
-      : 'https://voice.africastalking.com/call'
-  ).trim();
+  const endpointsToTry = isSandbox
+    ? [
+        'https://voice.sandbox.africastalking.com/call',
+        'https://voice.africastalking.com/call'
+      ]
+    : ['https://voice.africastalking.com/call'];
 
   const params = new URLSearchParams({
     username: cleanUsername,
@@ -59,40 +59,52 @@ async function placeAfricaTalkingCall(toNumber) {
     to: normalizedTo
   });
 
-  console.log('AT CALLING ENDPOINT:', endpoint);
+  let lastError = null;
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'apiKey': atApiKey,
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'Accept': 'application/json'
-    },
-    body: params.toString()
-  });
+  for (const endpoint of endpointsToTry) {
+    try {
+      console.log('AT CALLING ENDPOINT:', endpoint);
 
-  const rawText = await response.text();
-  console.log('AT DEBUG:', {
-    endpoint,
-    username: cleanUsername,
-    apiKeyLen: atApiKey.length,
-    apiKeyStartEnd: atApiKey ? `${atApiKey.slice(0, 6)}...${atApiKey.slice(-4)}` : 'EMPTY',
-    params: params.toString(),
-    status: response.status,
-    rawText
-  });
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'apiKey': atApiKey,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Accept': 'application/json'
+        },
+        body: params.toString()
+      });
 
-  if (!response.ok) {
-    console.error('AT Error:', response.status, rawText);
-    throw new Error(`Africa's Talking (${response.status}): ${rawText}`);
+      const rawText = await response.text();
+      console.log('AT DEBUG:', {
+        endpoint,
+        username: cleanUsername,
+        apiKeyLen: atApiKey.length,
+        apiKeyStartEnd: atApiKey ? `${atApiKey.slice(0, 6)}...${atApiKey.slice(-4)}` : 'EMPTY',
+        params: params.toString(),
+        status: response.status,
+        rawText
+      });
+
+      if (!response.ok) {
+        console.error('AT Error:', response.status, rawText);
+        throw new Error(`Africa's Talking (${response.status}): ${rawText}`);
+      }
+
+      try {
+        return rawText ? JSON.parse(rawText) : {};
+      } catch (_) {
+        return { raw: rawText };
+      }
+    } catch (err) {
+      lastError = err;
+      console.error('AT Endpoint Failed:', endpoint, err && err.code ? err.code : '', err && err.message ? err.message : err);
+    }
   }
 
-  try {
-    return rawText ? JSON.parse(rawText) : {};
-  } catch (_) {
-    return { raw: rawText };
-  }
+  throw lastError || new Error("An kasa tuntubar Africa's Talking.");
 }
+
 
 
 wss.on('connection', (ws) => {
