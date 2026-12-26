@@ -37,31 +37,37 @@ app.post(
       }
 
       const event = JSON.parse(req.body.toString('utf8'));
+if (event.event === 'charge.success') {
+  const data = event.data || {};
+  const reference = data.reference;
+  const amountNaira = Number(data.amount || 0) / 100;
 
-      if (event.event === 'charge.success') {
-        const data = event.data || {};
-        const reference = data.reference;
-        const amountNaira = Number(data.amount || 0) / 100;
-        const metadata = data.metadata || {};
-        const userId = metadata.user_id || null;
-        const authUserId = metadata.auth_user_id || userId;
-        const email = data.customer?.email || '';
+     const metadata = data.metadata || {};
+const userId = metadata.user_id || null;
+const authUserId = metadata.auth_user_id || userId;
+const email = data.customer?.email || '';
 
-        if (reference && amountNaira > 0 && authUserId) {
-          const { error } = await supabase.rpc('credit_wallet_from_paystack', {
-            p_auth_user_id: authUserId,
-            p_reference: reference,
-            p_amount_naira: amountNaira,
-            p_email: email,
-            p_channel: data.channel || 'paystack',
-          });
+if (reference && amountNaira > 0) {
+  if (authUserId) {
+    const { error } = await supabase.rpc('credit_wallet_from_paystack', {
+      p_auth_user_id: authUserId,
+      p_reference: reference,
+      p_amount_naira: amountNaira,
+      p_email: email,
+      p_channel: data.channel || 'paystack',
+    });
 
-          if (error) {
-            console.error('Credit RPC error:', error.message);
-            return res.status(500).send('DB error');
-          }
-        }
-      }
+    if (error) {
+      console.error('Credit RPC error:', error.message);
+      return res.status(500).send('DB error');
+    }
+  } else {
+    console.warn('Webhook missing metadata user_id/auth_user_id for ref:', reference, 'email:', email);
+  }
+}
+
+
+       
 
       return res.status(200).send('OK');
     } catch (err) {
