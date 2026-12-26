@@ -76,7 +76,7 @@ app.use(express.json());
 
 // Health check
 app.get('/', (req, res) => {
-  res.status(200).json({ status: 'ok', service: 'murya-call-backend' });
+  res.status(200).json({ status: 'ok', service 'murya-call-backend' });
 });
 
 // 2. Fara kira + lissafa maxSeconds (auto-hangup)
@@ -94,7 +94,7 @@ app.post('/api/call/start', async (req, res) => {
       .single();
 
     if (error || !wallet) {
-      return res.status(404).json({ error: 'Wallet not found' });
+      return res.status(404).json({ error 'Wallet not found' });
     }
 
     const balance = Number(wallet.balance || 0);
