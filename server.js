@@ -119,14 +119,14 @@ app.post('/api/call/end', async (req, res) => {
   try {
     const { user_id, call_ref, duration_seconds, max_seconds } = req.body || {};
     if (!user_id || !call_ref) {
-      return res.status(400).json({ error: 'user_id and call_ref are required' });
+      return res.status(400).json({ error 'user_id and call_ref are required' });
     }
 
     const rawSeconds = Math.max(0, Math.floor(Number(duration_seconds) || 0));
     const capSeconds =
       max_seconds && Number(max_seconds) > 0
         ? Math.min(rawSeconds, Math.floor(Number(max_seconds)))
-        : rawSeconds;
+         rawSeconds;
 
     if (capSeconds <= 0) {
       const { data: wallet } = await supabase
