@@ -12,7 +12,7 @@ const SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY;
 
 const RATE_PER_MIN = 22;
 const RATE_PER_SEC = RATE_PER_MIN / 60;
-const PROVIDER_RATE_PER_MIN = Number(process.env.PROVIDER_RATE_PER_MIN || 20);
+const PROVIDER_RATE_PER_MIN = Number(process.env.PROVIDER_RATE_PER_MIN || 20)
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_SECRET_KEY);
 
@@ -36,7 +36,7 @@ app.post(
         return res.status(401).send('Invalid signature');
       }
 
-      const event = JSON.parse(req.body.toString('utf8'));
+      const event = JSON.parse(req.body.toString('utf8'))
 
       if (event.event === 'charge.success') {
         const data = event.data || {};
