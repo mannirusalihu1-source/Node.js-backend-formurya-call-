@@ -8,7 +8,6 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
-    "body-parser": "^1.20.0",
-    "cors": "^2.8.5",
-    "express": "^4.18.2",
-    "ws":
+    "express": "^4.19.2"
+  }
+}
