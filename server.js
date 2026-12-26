@@ -65,17 +65,14 @@ if (reference && amountNaira > 0) {
     console.warn('Webhook missing metadata user_id/auth_user_id for ref:', reference, 'email:', email);
   }
 }
+      } // rufe if (event.event === 'charge.success')
 
-
-       
-
-      return res.status(200).send('OK');
-    } catch (err) {
-      console.error('Webhook error:', err.message);
-      return res.status(500).send('Server error');
-    }
+    return res.status(200).send('OK');
+  } catch (err) {
+    console.error('Webhook error:', err.message);
+    return res.status(500).send('Server error');
   }
-);
+
 
 // JSON parser ga sauran routes
 app.use(express.json());
