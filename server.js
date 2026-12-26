@@ -1,365 +1,227 @@
 const express = require('express');
-const http = require('http');
-const { Server } = require('ws');
-const bodyParser = require('body-parser');
-const cors = require('cors');
+const crypto = require('crypto');
 const { createClient } = require('@supabase/supabase-js');
 
 const app = express();
-app.use(bodyParser.json());
-app.use(cors());
 
-const server = http.createServer(app);
-const wss = new Server({ server });
+const PORT = process.env.PORT || 3000;
+const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY;
+const WITHDRAW_API_KEY = process.env.WITHDRAW_API_KEY;
+const SUPABASE_URL = process.env.SUPABASE_URL;
+const SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY;
 
-// Ajiye mai amfani da WebSocket dinsa
-let users = {};
+const RATE_PER_MIN = 22;
+const RATE_PER_SEC = RATE_PER_MIN / 60;
+const PROVIDER_RATE_PER_MIN = Number(process.env.PROVIDER_RATE_PER_MIN || 20);
 
-// Supabase connection (yana karbar SUPABASE_URL da SUPABASE_SECRET_KEY daga Render)
-const supabaseUrl = process.env.SUPABASE_URL || 'https://ptpjbcspbsarmwxrmmmc.supabase.co';
-const supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY || '';
-const supabase = supabaseKey ? createClient(supabaseUrl, supabaseKey) : null;
+const supabase = createClient(SUPABASE_URL, SUPABASE_SECRET_KEY);
 
-// Africa's Talking environment variables
-const atUsername = (process.env.AT_USERNAME || '').trim();
-const atApiKey = (process.env.AT_API_KEY || '').trim();
-const atCallerId = (process.env.AT_CALLER_ID || '').trim();
-
-function normalizePhoneE164(num) {
-  const clean = String(num || '').trim().replace(/\s+/g, '');
-  if (!clean) return '';
-  if (clean.startsWith('+')) return clean;
-  if (clean.startsWith('234')) return '+' + clean;
-  if (clean.startsWith('0')) return '+234' + clean.slice(1);
-  return '+234' + clean;
-}
-
-// Karbo ko kirkiro asusun mai amfani a table din call_accounts na Supabase
-async function getOrCreateAccount(phone, initialBalance = 100) {
-  if (!supabase) {
-    return { phone, balance: initialBalance, last_called: null, last_status: 'memory_only' };
-  }
-
-  const { data: existing, error: fetchError } = await supabase
-    .from('call_accounts')
-    .select('*')
-    .eq('phone', phone)
-    .maybeSingle();
-
-  if (fetchError) {
-    console.error('Supabase fetch error:', fetchError.message);
-    return { phone, balance: initialBalance, last_called: null, last_status: 'db_error' };
-  }
-
-  if (existing) {
-    return existing;
-  }
-
-  const { data: created, error: insertError } = await supabase
-    .from('call_accounts')
-    .insert([{
-      phone,
-      balance: initialBalance,
-      last_called: null,
-      last_status: 'registered'
-    }])
-    .select()
-    .single();
-
-  if (insertError) {
-    console.error('Supabase insert error:', insertError.message);
-    return { phone, balance: initialBalance, last_called: null, last_status: 'db_error' };
-  }
-
-  return created;
-}
-
-// Sabunta balance da bayanin kira a table din call_accounts
-async function updateAccountAfterCall(phone, cost, status) {
-  const currentAccount = await getOrCreateAccount(phone, 100);
-  const currentBalance = Number(currentAccount.balance || 0);
-  const numericCost = Number(cost || 0);
-  const newBalance = Math.max(0, currentBalance - numericCost);
-
-  if (!supabase) {
-    return { ...currentAccount, balance: newBalance, last_called: new Date().toISOString(), last_status: status };
-  }
-
-  const query = supabase.from('call_accounts').update({
-    balance: newBalance,
-    last_called: new Date().toISOString(),
-    last_status: status
-  });
-
-  if (currentAccount.id) {
-    query.eq('id', currentAccount.id);
-  } else {
-    query.eq('phone', phone);
-  }
-
-  const { data: updated, error } = await query.select().single();
-
-  if (error) {
-    console.error('Supabase update error:', error.message);
-    return { ...currentAccount, balance: newBalance, last_called: new Date().toISOString(), last_status: status };
-  }
-
-  return updated;
-}
-
-async function placeAfricaTalkingCall(toNumber) {
-  if (!atUsername || !atApiKey) {
-    throw new Error('Ba a saita AT_USERNAME ko AT_API_KEY a Render ba.');
-  }
-
-  const normalizedTo = normalizePhoneE164(toNumber);
-  if (!normalizedTo) {
-    throw new Error('Babu lambar waya mai inganci.');
-  }
-
-  const effectiveCallerId = atCallerId || '+2347013833786';
-  const normalizedFrom = normalizePhoneE164(effectiveCallerId);
-  if (!normalizedFrom) {
-    throw new Error('Ba a saita AT_CALLER_ID a Render ba.');
-  }
-
-  const cleanUsername = String(atUsername).trim().toLowerCase();
-  const isSandbox = cleanUsername === 'sandbox';
-  const endpointsToTry = isSandbox
-    ? [
-        'https://voice.sandbox.africastalking.com/call',
-        'https://voice.africastalking.com/call'
-      ]
-    : ['https://voice.africastalking.com/call'];
-
-  const params = new URLSearchParams({
-    username: cleanUsername,
-    from: normalizedFrom,
-    to: normalizedTo
-  });
-
-  let lastError = null;
-
-  for (const endpoint of endpointsToTry) {
+// 1. Paystack Webhook (RAW BODY kafin express.json)
+app.post(
+  '/webhooks/paystack',
+  express.raw({ type: 'application/json' }),
+  async (req, res) => {
     try {
-      console.log('AT CALLING ENDPOINT:', endpoint);
-
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          apiKey: atApiKey,
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: 'application/json'
-        },
-        body: params.toString()
-      });
-
-      const rawText = await response.text();
-      console.log('AT DEBUG:', {
-        endpoint,
-        username: cleanUsername,
-        apiKeyLen: atApiKey.length,
-        apiKeyStartEnd: atApiKey ? `${atApiKey.slice(0, 6)}...${atApiKey.slice(-4)}` : 'EMPTY',
-        params: params.toString(),
-        status: response.status,
-        rawText
-      });
-
-      if (!response.ok) {
-        console.error('AT Error:', response.status, rawText);
-        throw new Error(`Africa's Talking (${response.status}): ${rawText}`);
+      const signature = req.headers['x-paystack-signature'];
+      if (!PAYSTACK_SECRET_KEY || !signature) {
+        return res.status(401).send('Missing signature');
       }
 
-      try {
-        return rawText ? JSON.parse(rawText) : {};
-      } catch (_) {
-        return { raw: rawText };
+      const expectedHash = crypto
+        .createHmac('sha512', PAYSTACK_SECRET_KEY)
+        .update(req.body)
+        .digest('hex');
+
+      if (expectedHash !== signature) {
+        return res.status(401).send('Invalid signature');
       }
+
+      const event = JSON.parse(req.body.toString('utf8'));
+
+      if (event.event === 'charge.success') {
+        const data = event.data || {};
+        const reference = data.reference;
+        const amountNaira = Number(data.amount || 0) / 100;
+        const metadata = data.metadata || {};
+        const userId = metadata.user_id || null;
+        const authUserId = metadata.auth_user_id || userId;
+        const email = data.customer?.email || '';
+
+        if (reference && amountNaira > 0 && authUserId) {
+          const { error } = await supabase.rpc('credit_wallet_from_paystack', {
+            p_auth_user_id: authUserId,
+            p_reference: reference,
+            p_amount_naira: amountNaira,
+            p_email: email,
+            p_channel: data.channel || 'paystack',
+          });
+
+          if (error) {
+            console.error('Credit RPC error:', error.message);
+            return res.status(500).send('DB error');
+          }
+        }
+      }
+
+      return res.status(200).send('OK');
     } catch (err) {
-      lastError = err;
-      console.error(
-        'AT Endpoint Failed:',
-        endpoint,
-        err && err.code ? err.code : '',
-        err && err.message ? err.message : err
-      );
+      console.error('Webhook error:', err.message);
+      return res.status(500).send('Server error');
     }
   }
+);
 
-  throw lastError || new Error("An kasa tuntubar Africa's Talking.");
-}
+// JSON parser ga sauran routes
+app.use(express.json());
 
-wss.on('connection', (ws) => {
-  ws.on('message', async (msg) => {
-    try {
-      const data = JSON.parse(msg);
-
-      // Lokacin da mai amfani ya shiga app
-      if (data.action === 'register') {
-        let ph = data.phone ? data.phone.trim() : '07060838340';
-        ws.phone = ph;
-        users[ph] = ws;
-
-        const account = await getOrCreateAccount(ph, 100);
-
-        ws.send(JSON.stringify({
-          action: 'registered',
-          phone: ph,
-          balance: Number(account.balance ?? 100)
-        }));
-      } else if (data.action === 'make_call' || data.action === 'call') {
-        const caller = data.caller || data.from || ws.phone || '07060838340';
-        const targetNum = data.target || data.to;
-
-        if (!targetNum) {
-          ws.send(JSON.stringify({ action: 'error', message: 'Babu lambar da za a kira.' }));
-          return;
-        }
-
-        const account = await getOrCreateAccount(caller, 100);
-        const currentBalance = Number(account.balance || 0);
-
-        if (currentBalance < 20) {
-          ws.send(JSON.stringify({ action: 'error', message: 'Kudi sun kare a wallet dinka.' }));
-          return;
-        }
-
-        try {
-          const atResult = await placeAfricaTalkingCall(targetNum);
-          const updatedAccount = await updateAccountAfterCall(caller, 20, `call_sim:${targetNum}`);
-          const updatedBalance = Number(updatedAccount.balance ?? Math.max(0, currentBalance - 20));
-
-          ws.send(JSON.stringify({
-            action: 'balance-update',
-            newBalance: updatedBalance
-          }));
-
-          ws.send(JSON.stringify({
-            action: 'call_initiated',
-            provider: 'africas_talking',
-            data: atResult,
-            newBalance: updatedBalance
-          }));
-        } catch (err) {
-          await updateAccountAfterCall(caller, 0, 'call_sim_failed');
-          console.log('Kuskuren Africa s Talking (WS):', err.message);
-          ws.send(JSON.stringify({
-            action: 'error',
-            message: err.message || 'An samu kuskure wajen fara kira.'
-          }));
-        }
-        return;
-      } else if (data.action === 'call-request') {
-        let caller = data.callerNumber;
-        let recv = data.receiverNumber;
-
-        const account = await getOrCreateAccount(caller, 100);
-        const currentBalance = Number(account.balance || 0);
-
-        if (currentBalance < 20) {
-          ws.send(JSON.stringify({ action: 'error', message: 'Kudi sun kare a wallet dinka.' }));
-          return;
-        }
-
-        if (users[recv]) {
-          const updatedAccount = await updateAccountAfterCall(caller, 20, `voip_call:${recv}`);
-          const updatedBalance = Number(updatedAccount.balance ?? Math.max(0, currentBalance - 20));
-
-          ws.send(JSON.stringify({
-            action: 'balance-update',
-            newBalance: updatedBalance
-          }));
-
-          // Sanar da wanda ake kira cewa ana kiransa
-          users[recv].send(JSON.stringify({
-            action: 'incoming_call',
-            callerNumber: caller,
-            signalData: data.signalData
-          }));
-        } else {
-          await updateAccountAfterCall(caller, 0, 'voip_offline');
-          ws.send(JSON.stringify({
-            action: 'error',
-            message: 'Wannan lamba bata kan layin yanar gizo a yanzu.'
-          }));
-        }
-      } else if (data.action === 'signal') {
-        // Aika sakonni tsakanin masu kira (Signaling)
-        if (users[data.targetId]) {
-          users[data.targetId].send(JSON.stringify({
-            action: 'signal',
-            signalData: data.signalData,
-            senderId: data.senderId
-          }));
-        }
-      }
-    } catch (e) {
-      console.log('Kuskure:', e);
-    }
-  });
-
-  ws.on('close', () => {
-    if (ws.phone) {
-      delete users[ws.phone];
-    }
-  });
+// Health check
+app.get('/', (req, res) => {
+  res.status(200).json({ status: 'ok', service: 'murya-call-backend' });
 });
 
-// Express POST API don ainihin kiran waje
-app.post('/make-call', async (req, res) => {
-  const { caller, recipient } = req.body;
-  console.log(`An karbi bukatar kira daga ${caller} zuwa ga ${recipient}`);
+// 2. Fara kira + lissafa maxSeconds (auto-hangup)
+app.post('/api/call/start', async (req, res) => {
   try {
-    if (!recipient) {
-      return res.status(400).json({
-        success: false,
-        message: 'Babu lambar mai karba.'
+    const { user_id } = req.body || {};
+    if (!user_id) {
+      return res.status(400).json({ error: 'user_id is required' });
+    }
+
+    const { data: wallet, error } = await supabase
+      .from('wallets')
+      .select('balance')
+      .eq('user_id', user_id)
+      .single();
+
+    if (error || !wallet) {
+      return res.status(404).json({ error: 'Wallet not found' });
+    }
+
+    const balance = Number(wallet.balance || 0);
+    const maxSeconds = balance > 0 ? Math.floor(balance / RATE_PER_SEC) : 0;
+
+    if (maxSeconds < 1) {
+      return res.status(400).json({ error: 'Insufficient balance' });
+    }
+
+    return res.status(200).json({
+      call_allowed: true,
+      max_seconds: maxSeconds,
+    });
+  } catch (err) {
+    console.error('Call start error:', err.message);
+    return res.status(500).json({ error: 'Unable to start call' });
+  }
+});
+
+// 3. Kammala kira + cire kudi da dakiqa (dawo da balance kawai)
+app.post('/api/call/end', async (req, res) => {
+  try {
+    const { user_id, call_ref, duration_seconds, max_seconds } = req.body || {};
+    if (!user_id || !call_ref) {
+      return res.status(400).json({ error: 'user_id and call_ref are required' });
+    }
+
+    const rawSeconds = Math.max(0, Math.floor(Number(duration_seconds) || 0));
+    const capSeconds =
+      max_seconds && Number(max_seconds) > 0
+        ? Math.min(rawSeconds, Math.floor(Number(max_seconds)))
+        : rawSeconds;
+
+    if (capSeconds <= 0) {
+      const { data: wallet } = await supabase
+        .from('wallets')
+        .select('balance')
+        .eq('user_id', user_id)
+        .single();
+
+      return res.status(200).json({
+        status: 'ended',
+        balance: Number(wallet?.balance || 0),
       });
     }
 
-    let updatedBalance = null;
-    if (caller) {
-      const account = await getOrCreateAccount(caller, 100);
-      const currentBalance = Number(account.balance || 0);
-      if (currentBalance < 20) {
-        return res.status(402).json({
-          success: false,
-          message: 'Kudi sun kare a wallet dinka.'
-        });
-      }
-    }
-
-    const result = await placeAfricaTalkingCall(recipient);
-
-    if (caller) {
-      const updated = await updateAccountAfterCall(caller, 20, `api_call:${recipient}`);
-      updatedBalance = Number(updated.balance ?? 0);
-    }
-
-    res.json({
-      success: true,
-      message: 'An fara kiran layin a waje.',
-      newBalance: updatedBalance,
-      callData: result
+    const { data, error } = await supabase.rpc('charge_call_per_second', {
+      p_user_id: user_id,
+      p_call_ref: call_ref,
+      p_seconds: capSeconds,
+      p_provider_rate_per_min: PROVIDER_RATE_PER_MIN,
     });
-  } catch (error) {
-    if (caller) {
-      await updateAccountAfterCall(caller, 0, 'api_call_failed');
+
+    if (error) {
+      console.error('Charge RPC error:', error.message);
+      return res.status(400).json({ error: 'Unable to complete call billing' });
     }
-    console.error('Kuskuren kira:', error);
-    res.status(500).json({
-      success: false,
-      message: error.message || "An samu kuskure wajen fara kira Africa's Talking."
+
+    return res.status(200).json({
+      status: 'ended',
+      balance: Number(data?.[0]?.new_balance ?? 0),
     });
+  } catch (err) {
+    console.error('Call end error:', err.message);
+    return res.status(500).json({ error: 'Server error' });
   }
 });
 
-app.get('/', (req, res) => {
-  res.send('Murya Call Backend na aiki da Africa s Talking.');
+// 4. Withdrawal API (kare da x-api-key)
+app.post('/api/withdraw', async (req, res) => {
+  try {
+    const apiKey = req.headers['x-api-key'];
+    if (!WITHDRAW_API_KEY || apiKey !== WITHDRAW_API_KEY) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const { user_id, amount_ngn, recipient_code, reason } = req.body || {};
+    const amount = Number(amount_ngn || 0);
+
+    if (!user_id || !recipient_code || amount <= 0) {
+      return res.status(400).json({ error: 'Invalid withdrawal request' });
+    }
+
+    const reference = `wd_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+
+    const paystackRes = await fetch('https://api.paystack.co/transfer', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        source: 'balance',
+        amount: Math.round(amount * 100),
+        recipient: recipient_code,
+        reference,
+        reason: reason || 'Murya Call withdrawal',
+      }),
+    });
+
+    const paystackJson = await paystackRes.json();
+
+    if (!paystackRes.ok || !paystackJson.status) {
+      return res.status(400).json({
+        error: paystackJson.message || 'Transfer failed',
+      });
+    }
+
+    await supabase.from('withdrawals').insert({
+      user_id,
+      reference,
+      transfer_code: paystackJson.data?.transfer_code || null,
+      amount_ngn: amount,
+      fee_ngn: 0,
+      status: 'processing',
+    });
+
+    return res.status(200).json({
+      status: 'processing',
+      reference,
+    });
+  } catch (err) {
+    console.error('Withdraw error:', err.message);
+    return res.status(500).json({ error: 'Withdrawal error' });
+  }
 });
 
-const PORT = process.env.PORT || 10000;
-server.listen(PORT, () => {
+app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
 });
-
